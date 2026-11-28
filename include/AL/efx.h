@@ -144,6 +144,19 @@ extern "C" {
 #define AL_VOCAL_MORPHER_WAVEFORM                0x0005
 #define AL_VOCAL_MORPHER_RATE                    0x0006
 
+/* AL_SOFT_vocal_morpher_transition parameters.
+ *
+ * AL_VOCAL_MORPHER_TRANSITION_TIME_SOFT sets the duration (in seconds) over
+ * which the effect's formant distribution cross-fades from the phoneme pair
+ * currently being heard to the phoneme pair stored in the effect properties.
+ * AL_VOCAL_MORPHER_TRANSITION_SOFT triggers the cross-fade: setting it to
+ * AL_TRUE starts (or restarts) a transition toward the current phoneme pair,
+ * while AL_FALSE has no effect. The running LFO modulation continues
+ * uninterrupted throughout the transition.
+ */
+#define AL_VOCAL_MORPHER_TRANSITION_TIME_SOFT    0x19F0
+#define AL_VOCAL_MORPHER_TRANSITION_SOFT         0x19F1
+
 /* Pitchshifter effect parameters */
 #define AL_PITCH_SHIFTER_COARSE_TUNE             0x0001
 #define AL_PITCH_SHIFTER_FINE_TUNE               0x0002
@@ -573,6 +586,14 @@ extern "C" {
 #define AL_VOCAL_MORPHER_MIN_RATE                0.0f
 #define AL_VOCAL_MORPHER_MAX_RATE                10.0f
 #define AL_VOCAL_MORPHER_DEFAULT_RATE            1.41f
+
+/* AL_SOFT_vocal_morpher_transition */
+#define AL_VOCAL_MORPHER_MIN_TRANSITION_TIME_SOFT 0.0f
+#define AL_VOCAL_MORPHER_MAX_TRANSITION_TIME_SOFT 10.0f
+#define AL_VOCAL_MORPHER_DEFAULT_TRANSITION_TIME_SOFT 0.0f
+#define AL_VOCAL_MORPHER_MIN_TRANSITION_SOFT     0
+#define AL_VOCAL_MORPHER_MAX_TRANSITION_SOFT     1
+#define AL_VOCAL_MORPHER_DEFAULT_TRANSITION_SOFT 0
 
 /* Pitch shifter effect */
 #define AL_PITCH_SHIFTER_MIN_COARSE_TUNE         -12

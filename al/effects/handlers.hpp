@@ -261,7 +261,9 @@ inline auto constexpr VmorpherEffectProps = VmorpherProps{
     .PhonemeB = detail::PhenomeFromEnum(AL_VOCAL_MORPHER_DEFAULT_PHONEMEB),
     .PhonemeACoarseTuning = AL_VOCAL_MORPHER_DEFAULT_PHONEMEA_COARSE_TUNING,
     .PhonemeBCoarseTuning = AL_VOCAL_MORPHER_DEFAULT_PHONEMEB_COARSE_TUNING,
-    .Waveform = detail::VMorpherWaveformFromEmum(AL_VOCAL_MORPHER_DEFAULT_WAVEFORM)};
+    .Waveform = detail::VMorpherWaveformFromEmum(AL_VOCAL_MORPHER_DEFAULT_WAVEFORM),
+    .TransitionTime = AL_VOCAL_MORPHER_DEFAULT_TRANSITION_TIME_SOFT,
+    .Transition = (AL_VOCAL_MORPHER_DEFAULT_TRANSITION_SOFT != 0)};
 
 inline auto constexpr DedicatedDialogEffectProps = DedicatedProps{
     .Target = DedicatedProps::Dialog,

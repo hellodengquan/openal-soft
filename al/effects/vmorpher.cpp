@@ -198,6 +198,17 @@ void VmorpherEffectHandler::SetParami(al::Context& context, VmorpherProps &props
             context.throw_error(AL_INVALID_VALUE, "Vocal morpher waveform out of range: {:#04x}",
                 as_unsigned(val));
         return;
+
+    case AL_VOCAL_MORPHER_TRANSITION_SOFT:
+        if(!(val >= AL_VOCAL_MORPHER_MIN_TRANSITION_SOFT
+            && val <= AL_VOCAL_MORPHER_MAX_TRANSITION_SOFT))
+            context.throw_error(AL_INVALID_VALUE,
+                "Vocal morpher transition trigger out of range");
+        /* Setting the trigger false has no effect; true is consumed once by
+         * the mixer when it applies the property update.
+         */
+        if(val) props.Transition = true;
+        return;
     }
 
     context.throw_error(AL_INVALID_ENUM, "Invalid vocal morpher integer property {:#04x}",
@@ -213,6 +224,14 @@ void VmorpherEffectHandler::SetParamf(al::Context& context, VmorpherProps &props
         if(!(val >= AL_VOCAL_MORPHER_MIN_RATE && val <= AL_VOCAL_MORPHER_MAX_RATE))
             context.throw_error(AL_INVALID_VALUE, "Vocal morpher rate out of range");
         props.Rate = val;
+        return;
+
+    case AL_VOCAL_MORPHER_TRANSITION_TIME_SOFT:
+        if(!(val >= AL_VOCAL_MORPHER_MIN_TRANSITION_TIME_SOFT
+            && val <= AL_VOCAL_MORPHER_MAX_TRANSITION_TIME_SOFT))
+            context.throw_error(AL_INVALID_VALUE,
+                "Vocal morpher transition time out of range");
+        props.TransitionTime = val;
         return;
     }
 
@@ -231,6 +250,7 @@ void VmorpherEffectHandler::GetParami(al::Context& context, const VmorpherProps 
     case AL_VOCAL_MORPHER_PHONEMEB: *val = EnumFromPhenome(props.PhonemeB); return;
     case AL_VOCAL_MORPHER_PHONEMEB_COARSE_TUNING: *val = props.PhonemeBCoarseTuning; return;
     case AL_VOCAL_MORPHER_WAVEFORM: *val = EnumFromWaveform(props.Waveform); return;
+    case AL_VOCAL_MORPHER_TRANSITION_SOFT: *val = props.Transition ? AL_TRUE : AL_FALSE; return;
     }
 
     context.throw_error(AL_INVALID_ENUM, "Invalid vocal morpher integer property {:#04x}",
@@ -243,6 +263,7 @@ void VmorpherEffectHandler::GetParamf(al::Context& context, const VmorpherProps 
     switch(param)
     {
     case AL_VOCAL_MORPHER_RATE: *val = props.Rate; return;
+    case AL_VOCAL_MORPHER_TRANSITION_TIME_SOFT: *val = props.TransitionTime; return;
     }
 
     context.throw_error(AL_INVALID_ENUM, "Invalid vocal morpher float property {:#04x}",

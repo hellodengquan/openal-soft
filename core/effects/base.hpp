@@ -161,6 +161,14 @@ struct VmorpherProps {
     int PhonemeACoarseTuning;
     int PhonemeBCoarseTuning;
     VMorpherWaveform Waveform;
+
+    /* AL_SOFT_vocal_morpher_transition: duration of the cross-fade from the
+     * phoneme pair currently being heard to the pair stored above, in
+     * seconds. Transition is a one-shot trigger; when set true by the
+     * application, the mixer starts the cross-fade and clears the flag.
+     */
+    float TransitionTime{0.0f};
+    bool Transition{false};
 };
 
 struct DedicatedProps {

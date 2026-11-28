@@ -116,13 +116,29 @@ void Oscillate(std::span<float> const dst, unsigned index, unsigned const step) 
 struct FormantFilter {
     float mCoeff{0.0f};
     float mGain{1.0f};
+    /* Normalized resonance frequency (f0/sampleRate), retained so a running
+     * transition can snapshot and re-blend the exact frequency without an
+     * atan(tan()) round-trip.
+     */
+    float mF0Norm{0.0f};
     float mS1{0.0f};
     float mS2{0.0f};
 
     FormantFilter() = default;
     FormantFilter(float f0norm, float gain)
-      : mCoeff{std::tan(std::numbers::pi_v<float> * f0norm)}, mGain{gain}
+      : mCoeff{std::tan(std::numbers::pi_v<float> * f0norm)}, mGain{gain}, mF0Norm{f0norm}
     { }
+
+    /* Replaces the filter's frequency response while keeping its internal
+     * state, so an in-place morph of the coefficients doesn't reset the
+     * resonance and cause a click.
+     */
+    void setCoefficients(float f0norm, float gain) noexcept
+    {
+        mF0Norm = f0norm;
+        mCoeff = std::tan(std::numbers::pi_v<float> * f0norm);
+        mGain = gain;
+    }
 
     void process(const float *samplesIn, float *samplesOut, const size_t numInput) noexcept
     {
@@ -164,11 +180,41 @@ struct FormantFilter {
 
 
 struct VmorpherState final : EffectState {
+    /* Per-channel formant cross-fade state for
+     * AL_SOFT_vocal_morpher_transition.
+     *
+     * When a transition is active, mStart holds the formant distribution
+     * heard at the moment the transition began (including the distribution of
+     * a transition that was re-triggered partway through), mTarget holds the
+     * distribution of the new phoneme pair, and mRemaining counts the samples
+     * until the new pair is fully reached. The running filters interpolate
+     * their coefficients in place, keeping their internal states, while the
+     * LFO keeps modulating so the A/B rhythm is never interrupted.
+     */
+    struct FormantParams {
+        float mF0Norm{};
+        float mGain{};
+    };
+    struct Transition {
+        std::array<std::array<FormantParams,NumFormants>,NumFilters> mStart{};
+        std::array<std::array<FormantParams,NumFormants>,NumFilters> mTarget{};
+        std::size_t mRemaining{0};
+        std::size_t mDuration{1};
+    };
+
     struct OutParams {
         unsigned mTargetChannel{InvalidChannelIndex};
 
         /* Effect parameters */
         std::array<std::array<FormantFilter,NumFormants>,NumFilters> mFormants;
+
+        /* The phoneme pair the active filter bank currently corresponds to.
+         * Used to tell whether an incoming property update actually changes
+         * the pair being morphed.
+         */
+        std::pair<VMorpherPhenome,VMorpherPhenome> mCurrentPair{};
+
+        Transition mTransition;
 
         /* Effect gains for each channel */
         float mCurrentGain{};
@@ -257,6 +303,12 @@ void VmorpherState::update(const ContextBase *context, const EffectSlotBase *slo
     const EffectProps *props_, const EffectTarget target) noexcept NONBLOCKING
 {
     auto &props = IGNORE_FUNCTION_EFFECTS(std::get<VmorpherProps>(*props_));
+    /* The base interface hands over a const pointer, but this object is the
+     * slot's own mutable mEffectProps (see CalcEffectSlotParams), so clearing
+     * the one-shot transition trigger here is safe and stays on the mixer
+     * thread.
+     */
+    auto &mutableProps = const_cast<VmorpherProps&>(props);
     auto const &device = context->mDevice;
     const auto frequency = static_cast<float>(device.mSampleRate);
     const auto step = props.Rate / frequency;
@@ -278,11 +330,99 @@ void VmorpherState::update(const ContextBase *context, const EffectSlotBase *slo
     auto vowelA = getFiltersByPhoneme(props.PhonemeA, frequency, pitchA);
     auto vowelB = getFiltersByPhoneme(props.PhonemeB, frequency, pitchB);
 
+    const auto wantTransition = props.Transition;
+    /* The trigger is one-shot: consume it on the mixer thread so a later
+     * unrelated property update cannot restart the cross-fade.
+     */
+    mutableProps.Transition = false;
+
+    const auto newPair = std::pair{props.PhonemeA, props.PhonemeB};
+    /* Number of samples the cross-fade is allowed to take. A zero duration
+     * (or a non-finite/negative value clamped by the AL layer) snaps
+     * immediately.
+     */
+    const auto transitionSamples = static_cast<std::size_t>(
+        std::max(props.TransitionTime, 0.0f) * frequency);
+
+    /* Snapshot of a vowel's four formants as plain parameters, so a
+     * transition's start/target distributions can be re-blended without
+     * touching running filter states.
+     */
+    const auto toParams = [](std::array<FormantFilter,NumFormants> const& filters)
+    {
+        auto ret = std::array<FormantParams,NumFormants>{};
+        for(auto f=0_uz;f<NumFormants;++f)
+        {
+            ret[f].mF0Norm = filters[f].mF0Norm;
+            ret[f].mGain = filters[f].mGain;
+        }
+        return ret;
+    };
+
     /* Copy the filter coefficients to the input channels. */
     for(auto i=0_uz;i < slot->Wet.Buffer.size();++i)
     {
-        std::ranges::copy(vowelA, mChans[i].mFormants[VowelAIndex].begin());
-        std::ranges::copy(vowelB, mChans[i].mFormants[VowelBIndex].begin());
+        auto &chan = mChans[i];
+        const auto samePair = (chan.mCurrentPair == newPair);
+
+        if(wantTransition && !samePair && transitionSamples > 0)
+        {
+            /* Snapshot the distribution that is actually being heard right
+             * now as the start point. If another transition is already in
+             * progress, capture its current, partially morphed timbre rather
+             * than restarting from the original pair, so the re-edit begins
+             * from what is currently audible.
+             */
+            if(chan.mTransition.mRemaining > 0)
+            {
+                const auto total = static_cast<float>(std::max(chan.mTransition.mDuration,
+                    std::size_t{1}));
+                const auto w = std::clamp(
+                    1.0f - static_cast<float>(chan.mTransition.mRemaining)/total, 0.0f, 1.0f);
+                for(auto v : {VowelAIndex, VowelBIndex})
+                    for(auto f=0_uz;f<NumFormants;++f)
+                    {
+                        /* Compute through temporaries so the new start point
+                         * is a clean blend of the previous start and target,
+                         * not of values already overwritten in this loop.
+                         */
+                        const auto f0 = al::lerp(chan.mTransition.mStart[v][f].mF0Norm,
+                            chan.mTransition.mTarget[v][f].mF0Norm, w);
+                        const auto gain = al::lerp(chan.mTransition.mStart[v][f].mGain,
+                            chan.mTransition.mTarget[v][f].mGain, w);
+                        chan.mTransition.mStart[v][f] = {f0, gain};
+                    }
+            }
+            else
+            {
+                std::ranges::copy(toParams(chan.mFormants[VowelAIndex]),
+                    chan.mTransition.mStart[VowelAIndex].begin());
+                std::ranges::copy(toParams(chan.mFormants[VowelBIndex]),
+                    chan.mTransition.mStart[VowelBIndex].begin());
+            }
+            std::ranges::copy(toParams(vowelA),
+                chan.mTransition.mTarget[VowelAIndex].begin());
+            std::ranges::copy(toParams(vowelB),
+                chan.mTransition.mTarget[VowelBIndex].begin());
+
+            chan.mTransition.mRemaining = transitionSamples;
+            chan.mTransition.mDuration = transitionSamples;
+            /* The running mFormants keep their coefficients and internal
+             * states for now; process() morphs them toward mTarget. The LFO
+             * modulation rhythm is untouched.
+             */
+        }
+        else
+        {
+            /* An untargeted update, an unchanged pair, or a zero-duration
+             * transition replaces the filter bank directly, matching the
+             * standard EFX behavior. Any in-progress morph is cancelled.
+             */
+            std::ranges::copy(vowelA, chan.mFormants[VowelAIndex].begin());
+            std::ranges::copy(vowelB, chan.mFormants[VowelBIndex].begin());
+            chan.mTransition.mRemaining = 0;
+        }
+        chan.mCurrentPair = newPair;
     }
 
     mOutTarget = target.Main->Buffer;
@@ -307,6 +447,9 @@ void VmorpherState::process(const size_t samplesToDo,
     {
         const auto td = std::min(MaxUpdateSamples, samplesToDo-base);
 
+        /* The LFO is generated first and unconditionally, so an ongoing
+         * phoneme-pair transition never disturbs the modulation rhythm.
+         */
         mGetSamples(std::span{mLfo}.first(td), mIndex, mStep);
         mIndex += static_cast<unsigned>(mStep * td);
         mIndex &= WaveformFracMask;
@@ -321,8 +464,54 @@ void VmorpherState::process(const size_t samplesToDo,
                 return;
             }
 
-            const auto vowelA = std::span{chandata->mFormants[VowelAIndex]};
-            const auto vowelB = std::span{chandata->mFormants[VowelBIndex]};
+            auto &chan = *chandata;
+            if(chan.mTransition.mRemaining > 0)
+            {
+                /* Morph position at the center of this block. The countdown
+                 * is in sample units and advances by the same number of
+                 * samples regardless of how the render is split into blocks,
+                 * so chunked (batched) rendering reaches the new pair at the
+                 * same audio time as a single large render.
+                 */
+                const auto total = static_cast<float>(std::max(chan.mTransition.mDuration,
+                    std::size_t{1}));
+                const auto remainingAfter = chan.mTransition.mRemaining
+                    - std::min(chan.mTransition.mRemaining, td);
+                const auto doneCenter = static_cast<float>(chan.mTransition.mDuration)
+                    - (static_cast<float>(chan.mTransition.mRemaining + remainingAfter)*0.5f);
+                const auto w = std::clamp(doneCenter/total, 0.0f, 1.0f);
+
+                /* Interpolate the running filters' coefficients in place.
+                 * Their internal states (mS1/mS2) persist, so the resonance
+                 * glides rather than resetting, which keeps the morph
+                 * click-free.
+                 */
+                for(auto v : {VowelAIndex, VowelBIndex})
+                    for(auto f=0_uz;f<NumFormants;++f)
+                    {
+                        const auto &sp = chan.mTransition.mStart[v][f];
+                        const auto &tp = chan.mTransition.mTarget[v][f];
+                        chan.mFormants[v][f].setCoefficients(
+                            al::lerp(sp.mF0Norm, tp.mF0Norm, w),
+                            al::lerp(sp.mGain, tp.mGain, w));
+                    }
+
+                chan.mTransition.mRemaining = remainingAfter;
+                if(remainingAfter == 0)
+                {
+                    /* Snap exactly onto the target coefficients to avoid any
+                     * accumulated rounding drift once the morph completes.
+                     */
+                    for(auto v : {VowelAIndex, VowelBIndex})
+                        for(auto f=0_uz;f<NumFormants;++f)
+                            chan.mFormants[v][f].setCoefficients(
+                                chan.mTransition.mTarget[v][f].mF0Norm,
+                                chan.mTransition.mTarget[v][f].mGain);
+                }
+            }
+
+            const auto vowelA = std::span{chan.mFormants[VowelAIndex]};
+            const auto vowelB = std::span{chan.mFormants[VowelBIndex]};
 
             /* Process first vowel. */
             std::ranges::fill(mSampleBufferA | std::views::take(td), 0.0f);
@@ -343,7 +532,7 @@ void VmorpherState::process(const size_t samplesToDo,
 
             /* Now, mix the processed sound data to the output. */
             MixSamples(std::span{blended}.first(td), std::span{samplesOut[outidx]}.subspan(base),
-                chandata->mCurrentGain, chandata->mTargetGain, samplesToDo-base);
+                chan.mCurrentGain, chan.mTargetGain, samplesToDo-base);
             ++chandata;
         });
 
