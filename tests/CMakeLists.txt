@@ -17,7 +17,13 @@ target_link_libraries(OpenAL_Tests PRIVATE
 
 target_sources(OpenAL_Tests PRIVATE
 example.t.cpp
+ringmodulator.t.cpp
 )
+
+# The API headers hide the extension prototypes (loopback, EFX) behind this
+# define, which the library itself is built with.
+target_compile_definitions(OpenAL_Tests PRIVATE AL_ALEXT_PROTOTYPES)
+set_target_properties(OpenAL_Tests PROPERTIES ${ALSOFT_STD_VERSION_PROPS})
 
 # This needs to come last
 include(GoogleTest)
