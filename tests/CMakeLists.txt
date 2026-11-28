@@ -15,8 +15,11 @@ target_link_libraries(OpenAL_Tests PRIVATE
 	GTest::gtest_main
 )
 
+set_target_properties(OpenAL_Tests PROPERTIES ${ALSOFT_STD_VERSION_PROPS})
+
 target_sources(OpenAL_Tests PRIVATE
 example.t.cpp
+convolution_wet.t.cpp
 )
 
 # This needs to come last
