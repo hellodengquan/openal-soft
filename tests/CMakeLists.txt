@@ -17,6 +17,7 @@ target_link_libraries(OpenAL_Tests PRIVATE
 
 target_sources(OpenAL_Tests PRIVATE
 example.t.cpp
+bformat_rotation.t.cpp
 )
 
 # This needs to come last
